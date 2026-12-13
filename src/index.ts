@@ -56,3 +56,58 @@ export async function trialBalance(db: Database, bookId: string, asOf: string) {
      group by account order by account`, [bookId, asOf]);
   return result.rows.map(row => ({ account: String(row.account), netMinor: BigInt(String(row.net_minor)) }));
 }
+
+export type Identity = { tenantId: string; principalId: string };
+export type BookScope = Identity & { bookId: string };
+export interface Pool {
+  connect(): Promise<Database & { release(error?: boolean): void }>;
+}
+
+// Use only on a checked-out client inside an open transaction. Identity lasts
+// until commit or rollback, allowing host writes and ledger writes to be atomic.
+export async function setTransactionIdentity(client: Database, identity: Identity) {
+  if (!identity.tenantId.trim() || !identity.principalId.trim()) throw new Error("Missing identity");
+  await client.query(
+    "select set_config('finzo.tenant', $1, true), set_config('finzo.principal', $2, true)",
+    [identity.tenantId, identity.principalId]);
+}
+
+export type ScopedBook = {
+  post(entry: Omit<Entry, "actor" | "bookId">): Promise<string>;
+  trialBalance(asOf: string): ReturnType<typeof trialBalance>;
+};
+
+export async function withBook<T>(pool: Pool, scope: BookScope, work: (book: ScopedBook) => Promise<T>): Promise<T> {
+  const { tenantId, principalId, bookId } = scope;
+  const client = await pool.connect();
+  let active = true;
+  let discard = false;
+  function requireActive() {
+    if (!active) throw new Error("Book transaction has ended");
+  }
+  try {
+    await client.query("begin", []);
+    await setTransactionIdentity(client, { tenantId, principalId });
+    const access = await client.query("select finzo.can_access($1,false) as allowed", [bookId]);
+    if (access.rows[0]?.allowed !== true) throw new Error("Book access denied");
+    const result = await work({
+      post(entry) {
+        requireActive();
+        return post(client, { ...entry, bookId, actor: principalId });
+      },
+      trialBalance(asOf) {
+        requireActive();
+        return trialBalance(client, bookId, asOf);
+      },
+    });
+    active = false;
+    await client.query("commit", []);
+    return result;
+  } catch (error) {
+    active = false;
+    try { await client.query("rollback", []); } catch { discard = true; }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
+}
