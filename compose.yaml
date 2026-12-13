@@ -1,0 +1,23 @@
+# Set POSTGRES_PASSWORD in the shell or project .env, then run:
+# docker compose up -d --wait
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: finzo_dev
+      POSTGRES_USER: finzo_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting Finzo}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+      - ./test:/finzo/test:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "finzo_owner", "-d", "finzo_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  pgdata:

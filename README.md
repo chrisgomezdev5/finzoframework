@@ -1,6 +1,6 @@
 # Finzo Framework
 
-Finzo embeds a PostgreSQL journal and trial balance in a Node application. Each book belongs to one tenant. Each reader or poster needs a grant for the specific book. Tenant admins can create books and assign or revoke book roles for existing tenant members.
+An embeddable TypeScript accounting package for Node applications using PostgreSQL. This first slice posts a balanced journal, links it to a business document, and reads account balances as of a date.
 
 ## Install and upgrade
 
@@ -32,17 +32,15 @@ Install a local tarball from `npm pack` into the host app. Supply a node-postgre
 ```ts
 import { invoiceIssued, withBook } from "@finzo/core";
 
-const balances = await withBook(pool, {
-  tenantId: session.tenantId, principalId: session.userId, bookId: "demo"
-}, async book => {
-  await book.post({ key: "invoice:101", source: "INV-101",
-    effectiveDate: "2026-01-28", lines: invoiceIssued(100000n) });
-  return book.trialBalance("2026-01-31");
+const entryId = await post(client, {
+  bookId: "demo",
+  key: "invoice-issued:101",
+  source: "INV-101",
+  actor: "user-42",
+  effectiveDate: "2026-01-28",
+  lines: invoiceIssued(100000n), // USD 1,000.00
 });
+const balances = await trialBalance(client, "demo", "2026-01-31");
 ```
 
-Use one identity per transaction. To participate in an existing transaction, call `setTransactionIdentity(client, identity)` after BEGIN on the checked-out client, then use `post` or `trialBalance` on that client. Pass the verified principal as the posting actor. Await all scoped operations before the callback returns.
-
-For administration, set transaction identity the same way and call `finzo.create_book(book, currency, scale)` or `finzo.set_book_role(book, principal, role)` via parameterized SQL. Pass NULL as the role to revoke access. Admins require a separate grant to read or post. Readers can query journal activity and reports. Posters can also record entries.
-
-Run `psql -X -v ON_ERROR_STOP=1 -f test/ledger.sql` in a disposable migrated database as an owner able to SET ROLE finzo_runtime. The smoke test checks the runtime permissions and rolls back its fixture.
+A positive net balance represents a debit. A negative balance represents a credit. Keep each request key and its payload stable across retries. The database stores the source, actor and recording time with each posting. The scaffold assumes a trusted host and a development database. Tenant authorization, database role provisioning, chart migrations, reversals and fiscal-period controls are upcoming work in [the roadmap](Finzo-Roadmap.md).
