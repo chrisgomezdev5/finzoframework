@@ -1,0 +1,31 @@
+{
+  "name": "@finzo/core",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "finzo": "./bin/finzo.js"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "migrations"
+  ],
+  "scripts": {
+    "build": "node node_modules/typescript/bin/tsc",
+    "test": "npm run build && node --test test/*.test.js",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}
