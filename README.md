@@ -2,6 +2,12 @@
 
 An embeddable TypeScript accounting package for Node applications using PostgreSQL. This first slice posts a balanced journal, links it to a business document, and reads account balances as of a date.
 
+## Run PostgreSQL with Docker Compose
+
+On a fresh checkout, copy `.env.example` to `.env` next to `compose.yaml` and set `POSTGRES_PASSWORD` to a unique password. Git ignores `.env`. Run `docker compose up -d --wait` from the project folder. If you previously set the variable in PowerShell, clear that override with `Remove-Item Env:POSTGRES_PASSWORD -ErrorAction SilentlyContinue` to use the file.
+
+For an existing database volume, use the database owner's current password. Editing the file alone does not rotate the password stored in PostgreSQL.
+
 ## Run locally
 
 Use Node 22+, npm, and a disposable PostgreSQL database with the psql client on PATH.
@@ -38,3 +44,4 @@ const balances = await trialBalance(client, "demo", "2026-01-31");
 ```
 
 A positive net balance represents a debit. A negative balance represents a credit. Keep each request key and its payload stable across retries. The database stores the source, actor and recording time with each posting. The scaffold assumes a trusted host and a development database. Tenant authorization, database role provisioning, chart migrations, reversals and fiscal-period controls are upcoming work in [the roadmap](Finzo-Roadmap.md).
+
