@@ -89,7 +89,13 @@ begin
 end $$;
 revoke all on all functions in schema finzo from public;
 revoke all on all tables in schema finzo from public;
--- The DBA provisions this unprivileged group before migration.
+-- Reuse a DBA-provisioned role, or bootstrap it on a new local cluster.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'finzo_runtime') then
+    create role finzo_runtime nologin;
+  end if;
+end $$;
 grant usage on schema finzo to finzo_runtime;
 grant select on finzo.books,finzo.accounts,finzo.entries,finzo.activity to finzo_runtime;
 grant execute on function finzo.can_access(text,boolean),finzo.post(text,text,jsonb),
