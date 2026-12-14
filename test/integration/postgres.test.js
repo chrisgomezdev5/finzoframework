@@ -36,6 +36,7 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
     pool = new pg.Pool({ ...server, database, max: 2, statement_timeout: 10000 });
     await pool.query(`insert into finzo.tenants values ('integration');
       insert into finzo.tenant_members values ('integration','tester',true);
+      alter table finzo.journal_events add constraint injected_failure check (request_key <> 'fail-audit');
       create table public.test_invoices (id text primary key);
       grant select, insert on public.test_invoices to finzo_runtime`);
     writer = await pool.connect();
@@ -155,10 +156,11 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
 
     async function assertSinglePosting(client, key, id) {
       const result = await client.query(
-        `select e.id::text, count(a.line_no)::int as links from finzo.entries e
+        `select e.id::text, count(a.line_no)::int as links,
+          (select count(*)::int from finzo.journal_events j where j.entry_id=e.id) as events from finzo.entries e
          left join finzo.entry_accounts a on a.entry_id=e.id
          where e.book_id=$1 and e.request_key=$2 group by e.id`, [request.bookId, key]);
-      assert.deepEqual(result.rows, [{ id, links: 2 }]);
+      assert.deepEqual(result.rows, [{ id, links: 2, events: 1 }]);
     }
 
     for (const scenario of ["identical", "different", "rollback"]) {
@@ -200,6 +202,30 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
       await writer.query("commit");
       assert.equal(recovered, committed.rows[0].id);
       await assertSinglePosting(observer, entry.key, recovered);
+      await observer.query("commit");
+    });
+
+    await t.test("audit failure rolls back journal, account links and host write", async () => {
+      await begin(observer);
+      const before = await counts(observer);
+      await begin(writer);
+      await writer.query("insert into public.test_invoices values ('audit-failure')");
+      await assert.rejects(post(writer, { ...request, key: "fail-audit" }),
+        { code: "23514", constraint: "injected_failure" });
+      await writer.query("rollback");
+      assert.deepEqual(await counts(observer), before);
+      assert.equal((await observer.query("select * from finzo.journal_events where request_key='fail-audit'")).rowCount, 0);
+      await observer.query("commit");
+    });
+    await t.test("live posting evidence matches the journal and respects book access", async () => {
+      await begin(observer);
+      const evidence = await observer.query(`select j.origin,j.event_kind,j.actor,j.source,j.request_key,
+        j.recorded_at=e.recorded_at as same_time,j.effective_date=e.effective_date as same_date
+        from finzo.journal_events j join finzo.entries e on e.id=j.entry_id where j.request_key=$1`, [invoice.key]);
+      assert.deepEqual(evidence.rows, [{ origin: "live", event_kind: "posted", actor: invoice.actor,
+        source: invoice.source, request_key: invoice.key, same_time: true, same_date: true }]);
+      await setTransactionIdentity(observer, { tenantId: "integration", principalId: "unassigned" });
+      assert.equal((await observer.query("select event_id from finzo.journal_events")).rowCount, 0);
       await observer.query("commit");
     });
   } finally {

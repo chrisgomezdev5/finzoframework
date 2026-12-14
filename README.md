@@ -103,3 +103,7 @@ The CLI records the authenticated principal supplied by the trusted caller. Each
 ### Retrying a journal request
 
 Keep the request key and original payload together until the outcome is known. At READ COMMITTED, simultaneous submissions for the same book and key wait for the first transaction. If it commits, an identical retry returns its entry ID. If it rolls back, the waiting caller can post. A changed payload under a committed key raises SQLSTATE `FZ002`. The comparison includes actor, source, effective date and ordered lines. If the connection is lost around commit, reconnect and resubmit with the original key. At stronger isolation levels, retry a serialization failure at the enclosing transaction boundary.
+
+## Posting audit records
+
+Migration 008 creates one append-only `finzo.journal_events` row per journal entry. Users with book read access can query it by book and entry ID under their transaction identity. Each event records the actor, source, request key, effective date and original journal recording timestamp. Events created at posting have origin `live`; events reconstructed during upgrade have origin `backfilled`. The backfill briefly blocks posting while it copies history and installs the trigger. Allow for the size of the existing journal when scheduling the migration.
