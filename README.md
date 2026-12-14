@@ -54,3 +54,17 @@ A positive net balance represents a debit. A negative balance represents a credi
 Apply migration 003 with the migration owner (PostgreSQL's btree_gist extension is required). Each book with historical postings receives January–December fiscal years with monthly periods for the calendar years represented in its journal. Review this convention before upgrading books with non-calendar reporting histories.
 
 A tenant admin defines each new year in an authenticated transaction using `defineFiscalYear(client, bookId, label, startsOn, periodEnds)`. Supply ordered, inclusive end dates. The first period starts on the year start, each following period starts the next day, and the final period ends the year. This supports monthly, irregular and 4-4-5 calendars. Overlapping years are rejected per book. Unconfigured dates block posting. Use `book.fiscalPeriodForDate("2026-01-28")` inside withBook to preview the assignment or receive null for an uncovered date. Each posted entry stores its fiscal year label and period number. Period close workflows remain a separate roadmap item.
+
+## Chart of accounts
+
+Migration 004 assigns a permanent UUID to each account and links every historical journal line to its account. On upgrade, existing codes remain posting accounts with unclassified type and normal balance until a tenant admin classifies them. The earlier schema stored codes only, so historical lines sharing a book and code receive the same ID.
+
+Use `saveAccount(client, bookId, definition)` in an authenticated admin transaction. Omit the ID to create an account. Supply the ID and the **complete** definition to rename, classify or move one. The function returns its ID.
+
+```ts
+const assets = await saveAccount(client, bookId, { code: "1000", type: "asset", isSummary: true });
+const cash = await saveAccount(client, bookId, { code: "1010", type: "asset", parentId: assets });
+await saveAccount(client, bookId, { id: cash, code: "1011", type: "asset", parentId: assets });
+```
+
+Assets and expenses default to debit. Liabilities, equity and revenue default to credit. Set `normalBalance` explicitly for a contra account. Either side may appear on journal lines. A parent must be a summary account in the same book. Post using the current code of a posting account. Activity exposes the permanent `account_id` and current code, while the journal payload preserves the code submitted at posting.

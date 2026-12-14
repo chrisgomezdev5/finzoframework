@@ -130,3 +130,20 @@ export async function fiscalPeriodForDate(db: Database, bookId: string, date: st
     startsOn: String(row.starts_on), endsOn: String(row.ends_on) } : null;
 }
 
+
+export interface AccountDefinition {
+  id?: string;
+  code: string;
+  type: "asset" | "liability" | "equity" | "revenue" | "expense";
+  normalBalance?: "debit" | "credit";
+  parentId?: string | null;
+  isSummary?: boolean;
+}
+
+/** Create or replace the full account definition inside an authenticated admin transaction. */
+export async function saveAccount(db: Database, bookId: string, account: AccountDefinition): Promise<string> {
+  const result = await db.query("select finzo.save_account($1,$2,$3,$4,$5,$6,$7) as id",
+    [bookId, account.id ?? null, account.code, account.type, account.normalBalance ?? null,
+      account.parentId ?? null, account.isSummary ?? false]);
+  return String(result.rows[0].id);
+}

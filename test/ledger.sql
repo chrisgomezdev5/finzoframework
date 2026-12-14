@@ -137,3 +137,50 @@ begin
 end $$;
 rollback;
 
+
+-- Chart identity, classification, hierarchy and rename behavior.
+begin;
+insert into finzo.tenants values ('chart-test');
+insert into finzo.tenant_members values ('chart-test','admin',true);
+insert into finzo.books values ('chart-a','USD',2,'chart-test'),('chart-b','USD',2,'chart-test');
+insert into finzo.book_grants values ('chart-test','chart-a','admin','poster');
+set local role finzo_runtime;
+select set_config('finzo.tenant','chart-test',true),set_config('finzo.principal','admin',true);
+select finzo.define_fiscal_year('chart-a','2026','2026-01-01',array[date '2026-12-31']);
+do $$
+declare
+  root uuid; branch uuid; leaf uuid; revenue uuid; other_root uuid; posted bigint;
+  body jsonb := '{"actor":"admin","source":"sale","date":"2026-01-01","lines":[{"account":"cash","side":"debit","amount":"42"},{"account":"sales","side":"credit","amount":"42"}]}';
+begin
+  root := finzo.save_account('chart-a',null,'assets','asset',null,null,true);
+  branch := finzo.save_account('chart-a',null,'current','asset',null,root,true);
+  leaf := finzo.save_account('chart-a',null,'cash','asset',null,branch,false);
+  revenue := finzo.save_account('chart-a',null,'sales','revenue',null,null,false);
+  other_root := finzo.save_account('chart-b',null,'assets','asset',null,null,true);
+  if not exists(select from finzo.accounts where id=leaf and normal_balance='debit' and parent_id=branch)
+    or not exists(select from finzo.accounts where id=revenue and normal_balance='credit') then
+    raise exception 'Incorrect account metadata';
+  end if;
+  begin
+    perform finzo.save_account('chart-a',root,'assets','asset',null,branch,true);
+    raise exception 'Cycle accepted';
+  exception when raise_exception then if sqlerrm <> 'Account hierarchy cycle' then raise; end if; end;
+  begin
+    perform finzo.save_account('chart-a',leaf,'cash','asset',null,other_root,false);
+    raise exception 'Foreign parent accepted';
+  exception when raise_exception then if sqlerrm <> 'Parent must be a summary account in the same book' then raise; end if; end;
+  begin
+    perform finzo.post('chart-a','invalid',jsonb_set(body,'{lines,0,account}','"assets"'));
+    raise exception 'Summary posting accepted';
+  exception when raise_exception then if sqlerrm <> 'Cannot post to summary account assets' then raise; end if; end;
+  posted := finzo.post('chart-a','sale',body);
+  perform finzo.save_account('chart-a',leaf,'1000','asset',null,branch,false);
+  perform finzo.save_account('chart-a',null,'cash','asset','credit',branch,false);
+  if not exists(select from finzo.activity where entry_id=posted and account='1000' and account_id=leaf and debit=42)
+    or finzo.post('chart-a','sale',body) <> posted then raise exception 'Rename changed posting identity'; end if;
+  begin
+    perform finzo.save_account('chart-a',leaf,'1000','asset',null,branch,true);
+    raise exception 'Posted leaf became summary';
+  exception when raise_exception then if sqlerrm <> 'Posted account must remain a posting account' then raise; end if; end;
+end $$;
+rollback;
