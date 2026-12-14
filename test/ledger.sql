@@ -184,3 +184,43 @@ begin
   exception when raise_exception then if sqlerrm <> 'Posted account must remain a posting account' then raise; end if; end;
 end $$;
 rollback;
+
+begin;
+insert into finzo.tenants values ('starter-test');
+insert into finzo.tenant_members values ('starter-test','admin',true);
+set local role finzo_runtime;
+select set_config('finzo.tenant','starter-test',true),set_config('finzo.principal','admin',true);
+do $$
+declare cash_id uuid; other_id uuid; parent uuid;
+begin
+  perform finzo.initialize_book('starter-a','USD',2);
+  perform finzo.initialize_book('starter-b','JPY',0);
+  perform finzo.set_book_role('starter-a','admin','poster');
+  perform finzo.set_book_role('starter-b','admin','reader');
+  select id,parent_id into strict cash_id,parent from finzo.accounts where book_id='starter-a' and code='cash';
+  select id into strict other_id from finzo.accounts where book_id='starter-b' and code='cash';
+  if cash_id=other_id then raise exception 'Shared account identity'; end if;
+  perform finzo.define_fiscal_year('starter-a','FY26','2026-01-01',array[date '2026-12-31']);
+  perform finzo.post('starter-a','sale','{"actor":"admin","source":"sale","date":"2026-01-01",
+    "lines":[{"account":"cash","side":"debit","amount":"42"},{"account":"service_revenue","side":"credit","amount":"42"}]}');
+  perform finzo.save_account('starter-a',cash_id,'1010','asset',null,parent,false);
+  perform finzo.initialize_book('starter-a','USD',2);
+  if (select count(*) from finzo.accounts where book_id='starter-a') <> 12
+    or not exists(select from finzo.activity where account_id=cash_id and account='1010' and debit=42)
+    or not exists(select from finzo.starter_accounts where book_id='starter-a' and template_key='cash' and account_id=cash_id)
+    then raise exception 'Reapplication changed seeded chart or activity'; end if;
+  perform finzo.create_book('starter-conflict','USD',2);
+  perform finzo.set_book_role('starter-conflict','admin','reader');
+  perform finzo.save_account('starter-conflict',null,'cash','asset',null,null,false);
+  begin
+    perform finzo.initialize_book('starter-conflict','USD',2);
+    raise exception 'Expected seed conflict';
+  exception when raise_exception then
+    if sqlerrm <> 'Starter chart conflicts with existing account code cash' then raise; end if;
+  end;
+  if (select count(*) from finzo.accounts where book_id='starter-conflict') <> 1
+    or exists(select from finzo.chart_versions where book_id='starter-conflict') then
+    raise exception 'Partial starter chart persisted';
+  end if;
+end $$;
+rollback;

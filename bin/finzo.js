@@ -1,20 +1,31 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const command = process.argv[2];
-if (command === "migrate") {
-  const file = fileURLToPath(new URL("../migrations/001-ledger.sql", import.meta.url));
-  const ownership = fileURLToPath(new URL("../migrations/002-ownership.sql", import.meta.url));
-  const calendar = fileURLToPath(new URL("../migrations/003-fiscal-calendar.sql", import.meta.url));
-  const chart = fileURLToPath(new URL("../migrations/004-chart.sql", import.meta.url));
-  const result = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-v", "book_owners=" + (process.env.FINZO_BOOK_OWNERS ?? "{}"), "-f", file, "-f", ownership, "-f", calendar, "-f", chart], { stdio: "inherit" });
+const usage = [
+  "finzo migrate",
+  "finzo book:init <tenant> <admin-principal> <book> <currency> <minor-scale>",
+].join("\n");
+
+function runPsql(args) {
+  const result = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", ...args], { stdio: "inherit" });
   if (result.error) console.error("Could not launch psql:", result.error.message);
   process.exitCode = result.status ?? 1;
-} else {
-  console.log("Usage: finzo migrate (uses standard PostgreSQL PG* connection settings)");
-  if (command && command !== "--help") process.exitCode = 1;
 }
 
-
-
+const [command, ...args] = process.argv.slice(2);
+if (command === "migrate") {
+  const dir = new URL("../migrations/", import.meta.url);
+  const scripts = readdirSync(dir).filter(name => /^\d{3}-.+\.sql$/.test(name)).sort();
+  runPsql(["-v", "book_owners=" + (process.env.FINZO_BOOK_OWNERS ?? "{}"),
+    ...scripts.flatMap(name => ["-f", fileURLToPath(new URL(name, dir))])]);
+} else if (command === "book:init" && args.length === 5 && args.every(arg => arg.trim())
+    && /^[A-Z]{3}$/.test(args[3]) && /^[0-6]$/.test(args[4])) {
+  const names = ["tenant", "principal", "book", "currency", "scale"];
+  runPsql([...names.flatMap((name, i) => ["-v", name + "=" + args[i]]),
+    "-f", fileURLToPath(new URL("./init-book.sql", import.meta.url))]);
+} else {
+  console.log(usage);
+  if (command && command !== "--help") process.exitCode = 1;
+}

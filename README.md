@@ -68,3 +68,15 @@ await saveAccount(client, bookId, { id: cash, code: "1011", type: "asset", paren
 ```
 
 Assets and expenses default to debit. Liabilities, equity and revenue default to credit. Set `normalBalance` explicitly for a contra account. Either side may appear on journal lines. A parent must be a summary account in the same book. Post using the current code of a posting account. Activity exposes the permanent `account_id` and current code, while the journal payload preserves the code submitted at posting.
+
+## Initialize a book with the service-business starter chart
+
+After `finzo migrate`, run the following with psql on PATH and the usual PostgreSQL connection settings. Use an existing tenant and its authenticated admin principal from a trusted host:
+
+```powershell
+node bin/finzo.js book:init firm-a manager consulting USD 2
+```
+
+Installed packages expose the same command as `finzo book:init`. It creates the book and applies starter chart v1 in one transaction. Five summary accounts group seven posting accounts, including cash, accounts receivable, accounts payable and service revenue. Repeating the command preserves renamed accounts, custom accounts, and journal balances. The book retains its original currency and scale. On first application to an existing book, a conflicting code rolls back the entire initialization. Review the existing chart before resolving a collision.
+
+Book access and calendars are explicit: grant a poster access with `finzo.set_book_role` and define the first fiscal year before posting. Each book tracks applied chart versions in `finzo.chart_versions` and stable template-key-to-UUID mappings in `finzo.starter_accounts`.
