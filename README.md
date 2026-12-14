@@ -111,3 +111,15 @@ Migration 008 creates one append-only `finzo.journal_events` row per journal ent
 ## Full journal reversals
 
 Within withBook, call `book.reverse({ originalEntryId, key, effectiveDate, reason })`. This creates a linked opposite entry in the selected open period using the original line account IDs. Query `entries.reverses_entry_id` to trace either direction and `reversal_reason` for the explanation. The original keeps its effective date and audit event. The correction receives its own reversal audit event. Identical authorized retries return the reversal ID, even after close. A different key for an already reversed entry raises FZ003. Changing the command under an existing key raises FZ002. Only ordinary entries can be reversed, on or after their original effective date.
+
+## Account activity
+
+After migration 010, read a posting account by its permanent UUID inside `withBook`:
+
+```ts
+const page = await book.accountActivity(receivableId, {
+  from: "2026-02-01", through: "2026-02-28", limit: 50,
+});
+```
+
+Alternatively pass `{ fiscalYear: "FY26", period: 2 }` to resolve the book’s configured period boundaries. Dates are inclusive. Opening and ending balances are debit minus credit, in bigint minor units. The report returns interval debits and credits, each journal line’s entry ID, source, line number and running balance, plus a nextCursor. Pass that cursor with the same account and interval for the next page. Totals always cover the full interval, including when the page has no lines. Each call uses one SQL snapshot. For a multi-page export during concurrent posting, use the standalone accountActivity function on the same checked-out client inside a repeatable-read transaction with transaction identity set.

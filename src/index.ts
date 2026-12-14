@@ -1,3 +1,6 @@
+import { accountActivity, type ActivityOptions } from "./activity.js";
+export { accountActivity, type ActivityOptions, type ActivityCursor } from "./activity.js";
+
 export type JournalLine = {
   account: string;
   side: "debit" | "credit";
@@ -86,6 +89,7 @@ export async function reverseEntry(db: Database, bookId: string, request: Revers
 }
 
 export type ScopedBook = {
+  accountActivity(accountId: string, options: ActivityOptions): ReturnType<typeof accountActivity>;
   reverse(request: ReversalRequest): Promise<string>;
   fiscalPeriodForDate(date: string): ReturnType<typeof fiscalPeriodForDate>;
   post(entry: Omit<Entry, "actor" | "bookId">): Promise<string>;
@@ -106,6 +110,10 @@ export async function withBook<T>(pool: Pool, scope: BookScope, work: (book: Sco
     const access = await client.query("select finzo.can_access($1,false) as allowed", [bookId]);
     if (access.rows[0]?.allowed !== true) throw new Error("Book access denied");
     const result = await work({
+      accountActivity(accountId, options) {
+        requireActive();
+        return accountActivity(client, bookId, accountId, options);
+      },
       fiscalPeriodForDate(date) {
         requireActive();
         return fiscalPeriodForDate(client, bookId, date);

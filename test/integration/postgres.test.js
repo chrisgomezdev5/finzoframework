@@ -271,6 +271,51 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
       assert.equal(await reverseEntry(observer, book, correction), reversalId);
       await observer.query("commit");
     });
+
+    await t.test("account activity reconciles fiscal-period pages, quiet dates and renamed accounts", async () => {
+      const bookId = "activity";
+      await begin(writer);
+      await writer.query("select finzo.initialize_book($1,'USD',2)", [bookId]);
+      await writer.query("select finzo.set_book_role($1,'tester','poster')", [bookId]);
+      await writer.query("select finzo.define_fiscal_year($1,'custom','2026-01-01',array[date '2026-01-30',date '2026-02-27'])", [bookId]);
+      const { id, parent_id } = (await writer.query(
+        "select id,parent_id from finzo.accounts where book_id=$1 and code='accounts_receivable'", [bookId])).rows[0];
+      await post(writer, { ...invoice, bookId });
+      const receipt = await post(writer, { ...invoice, source: "RCPT-201", key: "receipt", bookId,
+        effectiveDate: "2026-02-03", lines: [
+          { account: "cash", side: "debit", amountMinor: 60000n },
+          { account: "accounts_receivable", side: "credit", amountMinor: 40000n },
+          { account: "accounts_receivable", side: "credit", amountMinor: 20000n },
+        ] });
+      await writer.query("select finzo.save_account($1,$2,'1100','asset',null,$3,false)", [bookId,id,parent_id]);
+      const replacement = (await writer.query("select finzo.save_account($1,null,'accounts_receivable','asset',null,$2,false) as id",
+        [bookId,parent_id])).rows[0].id;
+      await writer.query("commit");
+      writer.release();
+      writer = undefined;
+      await withBook(pool, { ...scope, bookId }, async book => {
+        const period = { fiscalYear: "custom", period: 2, limit: 1 };
+        const first = await book.accountActivity(id, period);
+        assert.deepEqual([first.code,first.from,first.through], ["1100","2026-01-31","2026-02-27"]);
+        assert.deepEqual(first.lines, [{ effectiveDate: "2026-02-03", entryId: receipt, lineNo: 2, source: "RCPT-201",
+          debitMinor: 0n, creditMinor: 40000n, runningMinor: 60000n }]);
+        const second = await book.accountActivity(id, { ...period, cursor: first.nextCursor });
+        for (const page of [first,second]) {
+          assert.deepEqual([page.openingMinor,page.debitMinor,page.creditMinor,page.endingMinor],
+            [100000n,0n,60000n,40000n]);
+        }
+        assert.equal(second.lines[0].lineNo, 3);
+        assert.equal(second.lines[0].runningMinor, 40000n);
+        assert.equal(second.nextCursor, null);
+        const quiet = await book.accountActivity(id, { from: "2026-02-04", through: "2026-02-04" });
+        assert.deepEqual([quiet.openingMinor,quiet.endingMinor,quiet.lines], [40000n,40000n,[]]);
+        assert.equal((await book.accountActivity(replacement,period)).endingMinor, 0n);
+        await assert.rejects(book.accountActivity(parent_id,period), /posting account/);
+      });
+      await withBook(pool, scope, async book => {
+        await assert.rejects(book.accountActivity(id,{ from:"2026-01-01", through:"2026-02-28" }), /unavailable/);
+      });
+    });
   } finally {
     writer?.release(true);
     observer?.release(true);
