@@ -190,13 +190,22 @@ insert into finzo.tenants values ('starter-test');
 insert into finzo.tenant_members values ('starter-test','admin',true);
 set local role finzo_runtime;
 select set_config('finzo.tenant','starter-test',true),set_config('finzo.principal','admin',true);
+-- Capture every account, including zero-balance accounts, at its current code.
+create temporary view starter_chart_state as
+select a.book_id, a.id, a.code, a.parent_id, seed.template_key,
+  coalesce(sum(activity.debit - activity.credit), 0) as net_minor
+from finzo.accounts a
+left join finzo.starter_accounts seed on seed.book_id=a.book_id and seed.account_id=a.id
+left join finzo.activity activity on activity.book_id=a.book_id and activity.account_id=a.id
+where a.book_id in ('starter-a','starter-b')
+group by a.book_id,a.id,a.code,a.parent_id,seed.template_key;
 do $$
 declare cash_id uuid; other_id uuid; parent uuid;
 begin
   perform finzo.initialize_book('starter-a','USD',2);
   perform finzo.initialize_book('starter-b','JPY',0);
   perform finzo.set_book_role('starter-a','admin','poster');
-  perform finzo.set_book_role('starter-b','admin','reader');
+  perform finzo.set_book_role('starter-b','admin','poster');
   select id,parent_id into strict cash_id,parent from finzo.accounts where book_id='starter-a' and code='cash';
   select id into strict other_id from finzo.accounts where book_id='starter-b' and code='cash';
   if cash_id=other_id then raise exception 'Shared account identity'; end if;
@@ -204,7 +213,27 @@ begin
   perform finzo.post('starter-a','sale','{"actor":"admin","source":"sale","date":"2026-01-01",
     "lines":[{"account":"cash","side":"debit","amount":"42"},{"account":"service_revenue","side":"credit","amount":"42"}]}');
   perform finzo.save_account('starter-a',cash_id,'1010','asset',null,parent,false);
+  perform finzo.define_fiscal_year('starter-b','FY26','2026-01-01',array[date '2026-12-31']);
+  perform finzo.post('starter-b','sale','{"actor":"admin","source":"sale","date":"2026-01-01",
+    "lines":[{"account":"cash","side":"debit","amount":"73"},{"account":"service_revenue","side":"credit","amount":"73"}]}');
+  -- The poster can write both books. Only A owns account code 1010.
+  begin
+    perform finzo.post('starter-b','foreign-account','{"actor":"admin","source":"sale","date":"2026-01-01",
+      "lines":[{"account":"1010","side":"debit","amount":"42"},{"account":"service_revenue","side":"credit","amount":"42"}]}');
+    raise exception 'Accepted posting with an account from another book';
+  exception when raise_exception then
+    if sqlerrm <> 'Invalid account, amount or side' then raise; end if;
+  end;
+  if not exists(select from starter_chart_state where id=cash_id and net_minor=42)
+    or not exists(select from starter_chart_state where id=other_id and net_minor=73) then
+    raise exception 'Incorrect starting balances for two-book test';
+  end if;
+  create temporary table starter_chart_before on commit drop as select * from starter_chart_state;
   perform finzo.initialize_book('starter-a','USD',2);
+  if exists(select * from starter_chart_before except select * from starter_chart_state)
+    or exists(select * from starter_chart_state except select * from starter_chart_before) then
+    raise exception 'Chart reapplication changed account identity, hierarchy, code or balance in one of the books';
+  end if;
   if (select count(*) from finzo.accounts where book_id='starter-a') <> 12
     or not exists(select from finzo.activity where account_id=cash_id and account='1010' and debit=42)
     or not exists(select from finzo.starter_accounts where book_id='starter-a' and template_key='cash' and account_id=cash_id)
