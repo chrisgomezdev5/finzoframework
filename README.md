@@ -80,3 +80,9 @@ node bin/finzo.js book:init firm-a manager consulting USD 2
 Installed packages expose the same command as `finzo book:init`. It creates the book and applies starter chart v1 in one transaction. Five summary accounts group seven posting accounts, including cash, accounts receivable, accounts payable and service revenue. Repeating the command preserves renamed accounts, custom accounts, and journal balances. The book retains its original currency and scale. On first application to an existing book, a conflicting code rolls back the entire initialization. Review the existing chart before resolving a collision.
 
 Book access and calendars are explicit: grant a poster access with `finzo.set_book_role` and define the first fiscal year before posting. Each book tracks applied chart versions in `finzo.chart_versions` and stable template-key-to-UUID mappings in `finzo.starter_accounts`.
+
+## Real PostgreSQL integration test
+
+Run `npm run test:integration` against the local Compose PostgreSQL instance. The suite uses node-postgres and the compiled Finzo API. It creates a uniquely named disposable database, applies the repository migrations with psql on PATH, and drops that database after testing. The owner connection needs database creation and migration privileges. The two application connections execute as `finzo_runtime`. Host, port, user and password default to the Compose settings and local .env password. Override with PGHOST, PGPORT, PGUSER and PGPASSWORD as needed.
+
+If psql is unavailable on the test host, set FINZO_TEST_TEMPLATE to an existing, fully migrated, fixture-free test database named finzo_test_* with no active connections. The test clones that database and leaves the template intact. The fast unit suite remains available through `npm test`.

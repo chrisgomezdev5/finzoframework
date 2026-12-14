@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import pg from "pg";
+import { invoiceIssued, post, setTransactionIdentity, trialBalance, withBook } from "@finzo/core";
+
+test("Finzo posting through two PostgreSQL sessions", async t => {
+  const server = {
+    host: process.env.PGHOST ?? "127.0.0.1",
+    port: Number(process.env.PGPORT ?? 5433),
+    user: process.env.PGUSER ?? "finzo_owner",
+    password: process.env.PGPASSWORD ?? process.env.POSTGRES_PASSWORD,
+    connectionTimeoutMillis: 5000,
+  };
+  const database = "finzo_it_" + randomUUID().replaceAll("-", "");
+  const control = new pg.Client({ ...server, database: "postgres" });
+  await control.connect();
+  let created = false;
+  let pool;
+  let writer;
+  let observer;
+  try {
+    const template = process.env.FINZO_TEST_TEMPLATE;
+    if (template && !/^finzo_test_[a-z0-9_]+$/.test(template)) throw new Error("Expected a finzo_test_* template");
+    await control.query(`create database ${database} template ${template ?? "template0"}`);
+    created = true;
+    if (!template) {
+      execFileSync(process.execPath, [fileURLToPath(new URL("../../bin/finzo.js", import.meta.url)), "migrate"], {
+        stdio: "inherit",
+        env: { ...process.env, PGHOST: server.host, PGPORT: String(server.port), PGUSER: server.user,
+          PGPASSWORD: server.password, PGDATABASE: database },
+      });
+    }
+    pool = new pg.Pool({ ...server, database, max: 2, statement_timeout: 10000 });
+    await pool.query(`insert into finzo.tenants values ('integration');
+      insert into finzo.tenant_members values ('integration','tester',true);
+      create table public.test_invoices (id text primary key);
+      grant select, insert on public.test_invoices to finzo_runtime`);
+    writer = await pool.connect();
+    observer = await pool.connect();
+    for (const client of [writer, observer]) {
+      await client.query("set role finzo_runtime");
+      assert.equal((await client.query("select current_user")).rows[0].current_user, "finzo_runtime");
+    }
+    assert.notEqual(writer.processID, observer.processID);
+    const scope = { tenantId: "integration", principalId: "tester", bookId: "book" };
+    async function begin(client) {
+      await client.query("begin isolation level read committed");
+      await setTransactionIdentity(client, scope);
+    }
+    await begin(writer);
+    await writer.query("select finzo.initialize_book('book','USD',2)");
+    await writer.query("select finzo.set_book_role('book','tester','poster')");
+    await writer.query("select finzo.define_fiscal_year('book','FY26','2026-01-01',array[date '2026-12-31'])");
+    await writer.query("commit");
+    const invoice = { bookId: "book", actor: "tester", source: "INV-1", key: "issue-1",
+      effectiveDate: "2026-01-28", lines: invoiceIssued(100000n) };
+
+    async function counts(client) {
+      const { rows } = await client.query(`select
+        (select count(*)::int from public.test_invoices) as invoices,
+        (select count(*)::int from finzo.entries where book_id='book') as entries,
+        (select count(*)::int from finzo.entry_accounts where book_id='book') as links`);
+      return rows[0];
+    }
+    await begin(observer);
+    await t.test("host rollback removes the invoice, entry and links", async () => {
+      await begin(writer);
+      await writer.query("insert into public.test_invoices values ('INV-1')");
+      await post(writer, invoice);
+      assert.deepEqual(await counts(writer), { invoices: 1, entries: 1, links: 2 });
+      assert.deepEqual(await counts(observer), { invoices: 0, entries: 0, links: 0 });
+      await writer.query("rollback");
+      assert.deepEqual(await counts(observer), { invoices: 0, entries: 0, links: 0 });
+    });
+    await t.test("a rejected second line leaves no partial posting", async () => {
+      await begin(writer);
+      await assert.rejects(post(writer, { ...invoice, lines: [invoice.lines[0],
+        { ...invoice.lines[1], account: "revenue" }] }), /Cannot post to summary account/);
+      await writer.query("rollback");
+      assert.deepEqual(await counts(observer), { invoices: 0, entries: 0, links: 0 });
+    });
+    await t.test("independent reader sees a committed invoice and its exact trial balance", async () => {
+      await begin(writer);
+      await writer.query("insert into public.test_invoices values ('INV-1')");
+      const id = await post(writer, invoice);
+      await writer.query("commit");
+      assert.deepEqual(await counts(observer), { invoices: 1, entries: 1, links: 2 });
+      assert.deepEqual(await trialBalance(observer, "book", invoice.effectiveDate), [
+        { account: "accounts_receivable", netMinor: 100000n },
+        { account: "service_revenue", netMinor: -100000n },
+      ]);
+      await observer.query("commit");
+      writer.release();
+      writer = undefined;
+      assert.equal(await withBook(pool, scope, book => book.post(invoice)), id);
+      await begin(observer);
+      assert.deepEqual(await counts(observer), { invoices: 1, entries: 1, links: 2 });
+      await observer.query("commit");
+    });
+  } finally {
+    writer?.release(true);
+    observer?.release(true);
+    try {
+      await pool?.end();
+      if (created) await control.query(`drop database ${database}`);
+    } finally {
+      await control.end();
+    }
+  }
+});

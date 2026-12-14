@@ -23,9 +23,11 @@
   "scripts": {
     "build": "node node_modules/typescript/bin/tsc",
     "test": "npm run build && node --test test/*.test.js",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "test:integration": "npm run build && node --env-file-if-exists=.env --test test/integration/postgres.test.js"
   },
   "devDependencies": {
+    "pg": "^8.23.1",
     "typescript": "~5.9.3"
   }
 }
