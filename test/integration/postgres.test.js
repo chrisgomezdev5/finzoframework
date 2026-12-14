@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import pg from "pg";
-import { closePeriod, fiscalPeriodForDate, invoiceIssued, post, setTransactionIdentity, trialBalance, withBook } from "@finzo/core";
+import { reverseEntry, closePeriod, fiscalPeriodForDate, invoiceIssued, post, setTransactionIdentity, trialBalance, withBook } from "@finzo/core";
 
 test("Finzo posting through two PostgreSQL sessions", async t => {
   const server = {
@@ -226,6 +226,49 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
         source: invoice.source, request_key: invoice.key, same_time: true, same_date: true }]);
       await setTransactionIdentity(observer, { tenantId: "integration", principalId: "unassigned" });
       assert.equal((await observer.query("select event_id from finzo.journal_events")).rowCount, 0);
+      await observer.query("commit");
+    });
+
+    await t.test("February reversal preserves January, survives code reuse and has one concurrent winner", async () => {
+      const book = "corrections";
+      await begin(writer);
+      await writer.query("select finzo.initialize_book($1,'USD',2)", [book]);
+      await writer.query("select finzo.set_book_role($1,'tester','poster')", [book]);
+      await writer.query("select finzo.define_fiscal_year($1,'FY26','2026-01-01',array[date '2026-01-31', date '2026-02-28'])", [book]);
+      const originalEntryId = await post(writer, { ...invoice, bookId: book });
+      const { id, parent_id } = (await writer.query(
+        "select id,parent_id from finzo.accounts where book_id=$1 and code='accounts_receivable'", [book])).rows[0];
+      await writer.query("select finzo.save_account($1,$2,'1100','asset',null,$3,false)", [book,id,parent_id]);
+      await writer.query("select finzo.save_account($1,null,'accounts_receivable','asset',null,$2,false)", [book,parent_id]);
+      await closePeriod(writer, book, "FY26", 1);
+      await writer.query("commit");
+      const correction = { originalEntryId, key: "void-invoice", effectiveDate: "2026-02-01", reason: "Duplicate invoice" };
+
+      await begin(writer);
+      await assert.rejects(reverseEntry(writer, book, { ...correction, effectiveDate: "2026-01-31" }), { code: "FZ001" });
+      await writer.query("rollback");
+      await begin(writer);
+      const reversalId = await reverseEntry(writer, book, correction);
+      await begin(observer);
+      const competing = assert.rejects(reverseEntry(observer, book, { ...correction, key: "second-reversal" }), { code: "FZ003" });
+      try {
+        await assertBlockedBy(observer, writer);
+      } finally {
+        await writer.query("commit");
+        await competing;
+        await observer.query("rollback");
+      }
+      await begin(observer);
+      assert.deepEqual(await trialBalance(observer, book, "2026-01-31"), [
+        { account: "1100", netMinor: 100000n }, { account: "service_revenue", netMinor: -100000n }]);
+      assert.deepEqual(await trialBalance(observer, book, "2026-02-28"), [
+        { account: "1100", netMinor: 0n }, { account: "service_revenue", netMinor: 0n }]);
+      const evidence = await observer.query(
+        `select e.id::text,e.reversal_reason,j.actor,j.event_kind from finzo.entries e
+         join finzo.journal_events j on j.entry_id=e.id where e.book_id=$1 and e.reverses_entry_id=$2`, [book,originalEntryId]);
+      assert.deepEqual(evidence.rows, [{ id: reversalId, reversal_reason: correction.reason, actor: "tester", event_kind: "reversal" }]);
+      await closePeriod(observer, book, "FY26", 2);
+      assert.equal(await reverseEntry(observer, book, correction), reversalId);
       await observer.query("commit");
     });
   } finally {

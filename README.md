@@ -107,3 +107,7 @@ Keep the request key and original payload together until the outcome is known. A
 ## Posting audit records
 
 Migration 008 creates one append-only `finzo.journal_events` row per journal entry. Users with book read access can query it by book and entry ID under their transaction identity. Each event records the actor, source, request key, effective date and original journal recording timestamp. Events created at posting have origin `live`; events reconstructed during upgrade have origin `backfilled`. The backfill briefly blocks posting while it copies history and installs the trigger. Allow for the size of the existing journal when scheduling the migration.
+
+## Full journal reversals
+
+Within withBook, call `book.reverse({ originalEntryId, key, effectiveDate, reason })`. This creates a linked opposite entry in the selected open period using the original line account IDs. Query `entries.reverses_entry_id` to trace either direction and `reversal_reason` for the explanation. The original keeps its effective date and audit event. The correction receives its own reversal audit event. Identical authorized retries return the reversal ID, even after close. A different key for an already reversed entry raises FZ003. Changing the command under an existing key raises FZ002. Only ordinary entries can be reversed, on or after their original effective date.

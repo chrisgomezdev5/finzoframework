@@ -72,7 +72,21 @@ export async function setTransactionIdentity(client: Database, identity: Identit
     [identity.tenantId, identity.principalId]);
 }
 
+export interface ReversalRequest {
+  originalEntryId: string;
+  key: string;
+  effectiveDate: string;
+  reason: string;
+}
+
+export async function reverseEntry(db: Database, bookId: string, request: ReversalRequest): Promise<string> {
+  const result = await db.query("select finzo.reverse_entry($1,$2::bigint,$3,$4::date,$5)::text as id",
+    [bookId, request.originalEntryId, request.key, request.effectiveDate, request.reason]);
+  return String(result.rows[0].id);
+}
+
 export type ScopedBook = {
+  reverse(request: ReversalRequest): Promise<string>;
   fiscalPeriodForDate(date: string): ReturnType<typeof fiscalPeriodForDate>;
   post(entry: Omit<Entry, "actor" | "bookId">): Promise<string>;
   trialBalance(asOf: string): ReturnType<typeof trialBalance>;
@@ -95,6 +109,10 @@ export async function withBook<T>(pool: Pool, scope: BookScope, work: (book: Sco
       fiscalPeriodForDate(date) {
         requireActive();
         return fiscalPeriodForDate(client, bookId, date);
+      },
+      reverse(request) {
+        requireActive();
+        return reverseEntry(client, bookId, request);
       },
       post(entry) {
         requireActive();
@@ -153,3 +171,4 @@ export async function saveAccount(db: Database, bookId: string, account: Account
 export async function closePeriod(db: Database, bookId: string, fiscalYear: string, period: number) {
   await db.query("select finzo.close_period($1,$2,$3)", [bookId, fiscalYear, period]);
 }
+
