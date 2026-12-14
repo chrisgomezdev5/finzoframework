@@ -109,7 +109,7 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
         if (result.rows[0].blocked) return;
         await new Promise(resolve => setTimeout(resolve, 20));
       }
-      assert.fail("Expected PostgreSQL to report a blocking period lock");
+      assert.fail("Expected PostgreSQL to report a blocking transaction lock");
     }
     await t.test("posting first commits before close; an authorized retry still succeeds", async () => {
       await begin(writer);
@@ -145,6 +145,61 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
       }
       await begin(observer);
       assert.deepEqual(await counts(observer), { invoices: 1, entries: 2, links: 4 });
+      await observer.query("commit");
+    });
+
+    await begin(writer);
+    await writer.query("select finzo.define_fiscal_year('book','FY27','2027-01-01',array[date '2027-12-31'])");
+    await writer.query("commit");
+    const request = { ...invoice, effectiveDate: "2027-01-28" };
+
+    async function assertSinglePosting(client, key, id) {
+      const result = await client.query(
+        `select e.id::text, count(a.line_no)::int as links from finzo.entries e
+         left join finzo.entry_accounts a on a.entry_id=e.id
+         where e.book_id=$1 and e.request_key=$2 group by e.id`, [request.bookId, key]);
+      assert.deepEqual(result.rows, [{ id, links: 2 }]);
+    }
+
+    for (const scenario of ["identical", "different", "rollback"]) {
+      await t.test(`overlapping submissions: ${scenario}`, async () => {
+        const entry = { ...request, key: "overlap-" + scenario };
+        await begin(writer);
+        const first = await post(writer, entry);
+        await begin(observer);
+        const pending = post(observer, scenario === "different" ? { ...entry, source: "INV-2" } : entry);
+        const checked = scenario === "different" ? assert.rejects(pending, { code: "FZ002" }) : pending;
+        try {
+          await assertBlockedBy(observer, writer);
+        } finally {
+          await writer.query(scenario === "rollback" ? "rollback" : "commit");
+        }
+        const second = await checked;
+        if (scenario === "identical") assert.equal(second, first);
+        await observer.query(scenario === "different" ? "rollback" : "commit");
+        await begin(writer);
+        await assertSinglePosting(writer, entry.key, scenario === "rollback" ? second : first);
+        await writer.query("commit");
+      });
+    }
+
+    await t.test("fresh connection recovers a committed request after its response is discarded", async () => {
+      const entry = { ...request, key: "lost-response" };
+      await begin(writer);
+      await post(writer, entry); // The application never retains the response.
+      await writer.query("commit");
+      writer.release(true);
+      writer = await pool.connect();
+      await writer.query("set role finzo_runtime");
+      await begin(observer);
+      const committed = await observer.query("select id::text from finzo.entries where book_id=$1 and request_key=$2",
+        [entry.bookId, entry.key]);
+      assert.equal(committed.rowCount, 1);
+      await begin(writer);
+      const recovered = await post(writer, entry);
+      await writer.query("commit");
+      assert.equal(recovered, committed.rows[0].id);
+      await assertSinglePosting(observer, entry.key, recovered);
       await observer.query("commit");
     });
   } finally {

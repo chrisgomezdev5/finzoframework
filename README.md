@@ -99,3 +99,7 @@ Use `post` on the host transaction's checked-out client for imports and jobs. Fo
 ```
 
 The CLI records the authenticated principal supplied by the trusted caller. Each new entry and its account links commit together. A concurrent close waits for an earlier posting transaction. If the close commits first, PostgreSQL rejects the new posting with SQLSTATE `FZ001`. An authorized, identical retry of an already committed entry still returns its original ID. Use the existing rollback path for host invoice writes on any posting failure.
+
+### Retrying a journal request
+
+Keep the request key and original payload together until the outcome is known. At READ COMMITTED, simultaneous submissions for the same book and key wait for the first transaction. If it commits, an identical retry returns its entry ID. If it rolls back, the waiting caller can post. A changed payload under a committed key raises SQLSTATE `FZ002`. The comparison includes actor, source, effective date and ordered lines. If the connection is lost around commit, reconnect and resubmit with the original key. At stronger isolation levels, retry a serialization failure at the enclosing transaction boundary.
