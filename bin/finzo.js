@@ -3,7 +3,10 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { makePostingRule } from "./make-posting-rule.js";
+
 const usage = [
+  "finzo make:posting-rule <name>",
   "finzo migrate",
   "finzo post <tenant> <principal> <book> <request-key> <journal.json>",
   "finzo book:init <tenant> <admin-principal> <book> <currency> <minor-scale>",
@@ -16,7 +19,10 @@ function runPsql(args, env = process.env) {
 }
 
 const [command, ...args] = process.argv.slice(2);
-if (command === "migrate") {
+if (command === "make:posting-rule" && args.length === 1) {
+  try { makePostingRule(args[0]); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+} else if (command === "migrate") {
   const dir = new URL("../migrations/", import.meta.url);
   const scripts = readdirSync(dir).filter(name => /^\d{3}-.+\.sql$/.test(name)).sort();
   runPsql(["-v", "book_owners=" + (process.env.FINZO_BOOK_OWNERS ?? "{}"),
@@ -41,3 +47,4 @@ if (command === "migrate") {
   console.log(usage);
   if (command && command !== "--help") process.exitCode = 1;
 }
+

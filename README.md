@@ -155,3 +155,23 @@ await assertTrialBalanceTotals(client, bookId, { from: "2026-02-01", through: "2
 ```
 
 Line expectations use permanent account IDs. Order is ignored and every occurrence must match. Account balances are signed (debit positive). Trial balance totals can also be checked with a fiscal year and period number.
+
+## Scaffold posting rules in a host project
+
+From the host project root with @finzo/core installed, run:
+
+```sh
+npx finzo make:posting-rule invoice-issued
+npx finzo make:posting-rule payment-received
+node --experimental-strip-types --test posting-rules/invoice-issued/rule.test.mjs posting-rules/payment-received/rule.test.mjs
+```
+
+Each command creates an editable rule.mts and a matching rule.test.mjs in its own posting-rules subdirectory. Running the generated TypeScript directly requires Node 22.6+ with type stripping. The invoice template debits receivables and credits service revenue. The payment-received template debits cash and credits receivables. Other names start with the invoice mapping; edit the accounts and expected lines together. Existing destinations are rejected.
+
+**Database preview.** Use an isolated migrated database with a tenant named preview and tenant admin developer. Install pg in the host, configure the standard PG connection variables for the trusted runtime login, then run the packaged example from the host root:
+
+```sh
+node --experimental-strip-types node_modules/@finzo/core/examples/posting-preview.mjs
+```
+
+The preview uses both generated rules, initializes a dedicated book and its posting grant and fiscal periods, and prints the invoice and receipt routes plus the February trial balance. Running it again reuses the same document keys and checks the same $400 receivable.
