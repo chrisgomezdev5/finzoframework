@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import pg from "pg";
-import { invoiceIssued, post, setTransactionIdentity, trialBalance, withBook } from "@finzo/core";
+import { closePeriod, fiscalPeriodForDate, invoiceIssued, post, setTransactionIdentity, trialBalance, withBook } from "@finzo/core";
 
 test("Finzo posting through two PostgreSQL sessions", async t => {
   const server = {
@@ -53,7 +53,7 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
     await begin(writer);
     await writer.query("select finzo.initialize_book('book','USD',2)");
     await writer.query("select finzo.set_book_role('book','tester','poster')");
-    await writer.query("select finzo.define_fiscal_year('book','FY26','2026-01-01',array[date '2026-12-31'])");
+    await writer.query("select finzo.define_fiscal_year('book','FY26','2026-01-01',array[date '2026-01-31',date '2026-12-31'])");
     await writer.query("commit");
     const invoice = { bookId: "book", actor: "tester", source: "INV-1", key: "issue-1",
       effectiveDate: "2026-01-28", lines: invoiceIssued(100000n) };
@@ -98,6 +98,53 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
       assert.equal(await withBook(pool, scope, book => book.post(invoice)), id);
       await begin(observer);
       assert.deepEqual(await counts(observer), { invoices: 1, entries: 1, links: 2 });
+      await observer.query("commit");
+    });
+    writer = await pool.connect();
+    async function assertBlockedBy(waiter, blocker) {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const result = await control.query("select $1::int = any(pg_blocking_pids($2)) as blocked",
+          [blocker.processID, waiter.processID]);
+        if (result.rows[0].blocked) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.fail("Expected PostgreSQL to report a blocking period lock");
+    }
+    await t.test("posting first commits before close; an authorized retry still succeeds", async () => {
+      await begin(writer);
+      const entry = { ...invoice, key: "before-close" };
+      const id = await post(writer, entry);
+      await begin(observer);
+      const closing = closePeriod(observer, "book", "FY26", 1);
+      try {
+        await assertBlockedBy(observer, writer);
+      } finally {
+        await writer.query("commit");
+        await closing;
+      }
+      await observer.query("commit");
+      await begin(writer);
+      assert.equal(await post(writer, entry), id);
+      assert.equal((await fiscalPeriodForDate(writer, "book", entry.effectiveDate)).isOpen, false);
+      await writer.query("commit");
+    });
+    await t.test("closing first rejects a waiting post and rolls back the host invoice", async () => {
+      await begin(observer);
+      await closePeriod(observer, "book", "FY26", 2);
+      await begin(writer);
+      await writer.query("insert into public.test_invoices values ('closed-invoice')");
+      const rejected = assert.rejects(post(writer, { ...invoice, key: "after-close", effectiveDate: "2026-02-01" }),
+        { code: "FZ001" });
+      try {
+        await assertBlockedBy(writer, observer);
+      } finally {
+        await observer.query("commit");
+        await rejected;
+        await writer.query("rollback");
+      }
+      await begin(observer);
+      assert.deepEqual(await counts(observer), { invoices: 1, entries: 2, links: 4 });
       await observer.query("commit");
     });
   } finally {

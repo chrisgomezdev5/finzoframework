@@ -86,3 +86,16 @@ Book access and calendars are explicit: grant a poster access with `finzo.set_bo
 Run `npm run test:integration` against the local Compose PostgreSQL instance. The suite uses node-postgres and the compiled Finzo API. It creates a uniquely named disposable database, applies the repository migrations with psql on PATH, and drops that database after testing. The owner connection needs database creation and migration privileges. The two application connections execute as `finzo_runtime`. Host, port, user and password default to the Compose settings and local .env password. Override with PGHOST, PGPORT, PGUSER and PGPASSWORD as needed.
 
 If psql is unavailable on the test host, set FINZO_TEST_TEMPLATE to an existing, fully migrated, fixture-free test database named finzo_test_* with no active connections. The test clones that database and leaves the template intact. The fast unit suite remains available through `npm test`.
+
+
+## Atomic posting and period close
+
+Migration 006 opens all existing fiscal periods. New periods also start open. A tenant admin can call `closePeriod(client, bookId, fiscalYear, periodNumber)` inside an authenticated transaction. The change takes effect on commit. Repeated closes are safe. Period lookup now returns `isOpen`. PostgreSQL enforces this status even if a caller previously read an open period.
+
+Use `post` on the host transaction's checked-out client for imports and jobs. For a single journal file, a trusted CLI caller can run `finzo post firm-a user-42 demo invoice-101 journal.json`. The file uses the SQL journal format, for example:
+
+```json
+{"source":"INV-101","date":"2026-01-28","lines":[{"account":"accounts_receivable","side":"debit","amount":"100000"},{"account":"service_revenue","side":"credit","amount":"100000"}]}
+```
+
+The CLI records the authenticated principal supplied by the trusted caller. Each new entry and its account links commit together. A concurrent close waits for an earlier posting transaction. If the close commits first, PostgreSQL rejects the new posting with SQLSTATE `FZ001`. An authorized, identical retry of an already committed entry still returns its original ID. Use the existing rollback path for host invoice writes on any posting failure.

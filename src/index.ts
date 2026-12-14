@@ -123,11 +123,11 @@ export async function defineFiscalYear(db: Database, bookId: string, label: stri
 
 export async function fiscalPeriodForDate(db: Database, bookId: string, date: string) {
   const result = await db.query(
-    `select year_label, period_no, starts_on::text, ends_on::text from finzo.fiscal_periods
+    `select year_label, period_no, is_open, starts_on::text, ends_on::text from finzo.fiscal_periods
      where book_id=$1 and $2::date between starts_on and ends_on`, [bookId, date]);
   const row = result.rows[0];
   return row ? { fiscalYear: String(row.year_label), period: Number(row.period_no),
-    startsOn: String(row.starts_on), endsOn: String(row.ends_on) } : null;
+    isOpen: row.is_open === true, startsOn: String(row.starts_on), endsOn: String(row.ends_on) } : null;
 }
 
 
@@ -146,4 +146,10 @@ export async function saveAccount(db: Database, bookId: string, account: Account
     [bookId, account.id ?? null, account.code, account.type, account.normalBalance ?? null,
       account.parentId ?? null, account.isSummary ?? false]);
   return String(result.rows[0].id);
+}
+
+
+/** Close a fiscal period in an authenticated tenant administrator transaction. */
+export async function closePeriod(db: Database, bookId: string, fiscalYear: string, period: number) {
+  await db.query("select finzo.close_period($1,$2,$3)", [bookId, fiscalYear, period]);
 }
