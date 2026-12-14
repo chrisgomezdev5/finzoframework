@@ -22,6 +22,9 @@ insert into finzo.tenant_members values ('firm-a','manager',true), ('firm-a','us
 insert into finzo.books (id,currency,minor_scale,tenant_id) values ('demo','USD',2,'firm-a');
 insert into finzo.accounts values ('demo','accounts_receivable'),('demo','service_revenue');
 insert into finzo.book_grants values ('firm-a','demo','user-42','poster');
+select set_config('finzo.tenant','firm-a',true),set_config('finzo.principal','manager',true);
+select finzo.define_fiscal_year('demo','FY26','2026-01-01',
+  array(select (date '2026-01-01' + make_interval(months=>m))::date - 1 from generate_series(1,12) m order by m));
 commit;
 ```
 
@@ -44,3 +47,10 @@ const balances = await trialBalance(client, "demo", "2026-01-31");
 ```
 
 A positive net balance represents a debit. A negative balance represents a credit. Keep each request key and its payload stable across retries. The database stores the source, actor and recording time with each posting. The scaffold assumes a trusted host and a development database. Tenant authorization, database role provisioning, chart migrations, reversals and fiscal-period controls are upcoming work in [the roadmap](Finzo-Roadmap.md).
+
+
+## Fiscal calendars
+
+Apply migration 003 with the migration owner (PostgreSQL's btree_gist extension is required). Each book with historical postings receives January–December fiscal years with monthly periods for the calendar years represented in its journal. Review this convention before upgrading books with non-calendar reporting histories.
+
+A tenant admin defines each new year in an authenticated transaction using `defineFiscalYear(client, bookId, label, startsOn, periodEnds)`. Supply ordered, inclusive end dates. The first period starts on the year start, each following period starts the next day, and the final period ends the year. This supports monthly, irregular and 4-4-5 calendars. Overlapping years are rejected per book. Unconfigured dates block posting. Use `book.fiscalPeriodForDate("2026-01-28")` inside withBook to preview the assignment or receive null for an uncovered date. Each posted entry stores its fiscal year label and period number. Period close workflows remain a separate roadmap item.

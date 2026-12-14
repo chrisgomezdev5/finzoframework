@@ -4,6 +4,10 @@ insert into finzo.tenants values ('t1'),('t2');
 insert into finzo.books values ('smoke','USD',2,'t1'),('read','USD',2,'t1'),('other','USD',2,'t2');
 insert into finzo.tenant_members values ('t1','tester',false),('t2','tester',false);
 insert into finzo.book_grants values ('t1','smoke','tester','poster'),('t1','read','tester','reader');
+insert into finzo.tenant_members values ('t1','calendar-admin',true);
+select set_config('finzo.tenant','t1',true),set_config('finzo.principal','calendar-admin',true);
+select finzo.define_fiscal_year('smoke','FY26','2025-07-01',
+  array['2026-01-27','2026-01-28','2026-06-30']::date[]);
 insert into finzo.accounts values ('smoke','accounts_receivable'),('smoke','service_revenue');
 set local role finzo_runtime;
 select set_config('finzo.tenant','t1',true),set_config('finzo.principal','tester',true);
@@ -29,8 +33,23 @@ begin
   exception when insufficient_privilege then null;
   end;
   first_id := finzo.post('smoke','invoice/101',invoice);
+  if (select (fiscal_year,period_no) is distinct from ('FY26'::text,2) from finzo.entries where id=first_id) then
+    raise exception 'Wrong period for one-day period';
+  end if;
+  perform finzo.post('smoke','first',invoice || '{"date":"2025-07-01"}');
+  perform finzo.post('smoke','last',invoice || '{"date":"2026-06-30"}');
+  if not exists(select from finzo.entries where book_id='smoke' and request_key='first' and period_no=1)
+    or not exists(select from finzo.entries where book_id='smoke' and request_key='last' and period_no=3) then
+    raise exception 'Fiscal year boundary mapped incorrectly';
+  end if;
+  begin
+    perform finzo.post('smoke','outside',invoice || '{"date":"2026-07-01"}');
+    raise exception 'Accepted uncovered posting';
+  exception when raise_exception then
+    if sqlerrm not like 'No fiscal period covers posting date %' then raise; end if;
+  end;
   if first_id <> finzo.post('smoke','invoice/101',invoice) then raise exception 'Duplicate posting'; end if;
-  if (select sum(debit) from finzo.activity where book_id='smoke') is distinct from 100000::numeric then
+  if (select sum(debit) from finzo.activity where book_id='smoke' and entry_id=first_id) is distinct from 100000::numeric then
     raise exception 'Incorrect posted total';
   end if;
   begin
@@ -72,6 +91,10 @@ end $$;
 insert into finzo.accounts
 select id,code from finzo.books cross join (values ('cash'),('sales')) as accounts(code)
 where tenant_id='precision-tenant';
+insert into finzo.tenant_members values ('precision-tenant','calendar-admin',true);
+select set_config('finzo.tenant','precision-tenant',true),set_config('finzo.principal','calendar-admin',true);
+select finzo.define_fiscal_year(id,'FY26','2026-01-01',array[date '2026-12-31'])
+from finzo.books where tenant_id='precision-tenant';
 insert into finzo.book_grants
 select tenant_id,id,'tester','poster' from finzo.books where tenant_id='precision-tenant';
 set local role finzo_runtime;
@@ -113,3 +136,4 @@ begin
   end loop;
 end $$;
 rollback;
+

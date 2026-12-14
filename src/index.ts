@@ -73,6 +73,7 @@ export async function setTransactionIdentity(client: Database, identity: Identit
 }
 
 export type ScopedBook = {
+  fiscalPeriodForDate(date: string): ReturnType<typeof fiscalPeriodForDate>;
   post(entry: Omit<Entry, "actor" | "bookId">): Promise<string>;
   trialBalance(asOf: string): ReturnType<typeof trialBalance>;
 };
@@ -91,6 +92,10 @@ export async function withBook<T>(pool: Pool, scope: BookScope, work: (book: Sco
     const access = await client.query("select finzo.can_access($1,false) as allowed", [bookId]);
     if (access.rows[0]?.allowed !== true) throw new Error("Book access denied");
     const result = await work({
+      fiscalPeriodForDate(date) {
+        requireActive();
+        return fiscalPeriodForDate(client, bookId, date);
+      },
       post(entry) {
         requireActive();
         return post(client, { ...entry, bookId, actor: principalId });
@@ -111,3 +116,17 @@ export async function withBook<T>(pool: Pool, scope: BookScope, work: (book: Sco
     client.release(discard);
   }
 }
+export async function defineFiscalYear(db: Database, bookId: string, label: string, startsOn: string, periodEnds: readonly string[]) {
+  await db.query("select finzo.define_fiscal_year($1,$2,$3::date,$4::date[])",
+    [bookId, label, startsOn, periodEnds]);
+}
+
+export async function fiscalPeriodForDate(db: Database, bookId: string, date: string) {
+  const result = await db.query(
+    `select year_label, period_no, starts_on::text, ends_on::text from finzo.fiscal_periods
+     where book_id=$1 and $2::date between starts_on and ends_on`, [bookId, date]);
+  const row = result.rows[0];
+  return row ? { fiscalYear: String(row.year_label), period: Number(row.period_no),
+    startsOn: String(row.starts_on), endsOn: String(row.ends_on) } : null;
+}
+
