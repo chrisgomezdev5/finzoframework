@@ -129,3 +129,9 @@ Alternatively pass `{ fiscalYear: "FY26", period: 2 }` to resolve the book’s c
 Inside `withBook`, call `book.trialBalanceForPeriod({ fiscalYear: "FY26", period: 2 })` or pass an inclusive `{ from, through }` date range. Each row includes the posting account UUID and current code, signed opening balance, debit and credit movements, and separate ending debit and credit columns. A negative opening balance is a credit. Values are bigint minor units in the returned book currency and scale. Use each row’s accountId with accountActivity to inspect its lines for the same interval.
 
 Accounts with an opening balance or any period movement appear by default, including accounts that ended at zero. Pass includeZero: true to include inactive posting accounts. Summary accounts are excluded to prevent double counting. The totals cover the entire book; the existing trialBalance(asOf) method continues to return its original signed balances.
+
+## Source drill-down
+
+From a trial balance row, pass its accountId to book.accountActivity. Pass any resulting line’s entryId to `await book.entry(entryId)` to load the full posting. Journal lines retain their original order, submitted account codes, stable account IDs, current codes, and exact bigint amounts. Follow reversesEntryId or reversedByEntryId to inspect a correction. An unavailable entry returns null.
+
+Use `await book.entriesForSource("INV-101")` to list all journal headers for that exact reference in this book, ordered by effective date and entry ID. Existing source strings work directly. The [host resolver example](examples/source-drill-down.js) uses the authenticated session, book ID and source to look up a readable invoice or receipt and provide its route. The host must enforce access again when serving the document. A missing, restricted or archived document leaves the journal evidence available with a null document link.

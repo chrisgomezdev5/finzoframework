@@ -16,6 +16,7 @@
     "finzo": "./bin/finzo.js"
   },
   "files": [
+    "examples/source-drill-down.js",
     "dist",
     "bin",
     "migrations"

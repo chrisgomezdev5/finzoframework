@@ -1,3 +1,4 @@
+import { journalWithDocument } from "../../examples/source-drill-down.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -355,6 +356,54 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
         assert.equal(february.totals.creditMinor,100000n);
         assert.equal(february.totals.endingDebitMinor,0n);
         assert.equal(february.totals.endingCreditMinor,0n);
+      });
+    });
+
+    await t.test("drill down from a report to journal evidence and an authorized host document", async () => {
+      let invoiceId;
+      await withBook(pool, { ...scope, bookId: "activity" }, async book => {
+        const range = { from: "2026-01-01", through: "2026-02-28" };
+        const ar = (await book.trialBalanceForPeriod(range)).rows.find(r => r.code === "1100");
+        const activity = await book.accountActivity(ar.accountId, range);
+        const documents = {
+          async findReadable(user, bookId, source) {
+            if (user !== "reader" || bookId !== "activity") return null;
+            return new Map([[invoice.source, { type: "invoice", id: "101" }],
+              ["RCPT-201", { type: "receipt", id: "201" }]]).get(source);
+          },
+        };
+        for (const line of activity.lines) {
+          const summary = await book.entriesForSource(line.source);
+          assert.deepEqual(summary.map(row => row.entryId), [line.entryId]);
+          const {journal, href} = await journalWithDocument(book, line.entryId, "reader", documents);
+          assert.equal(journal.source, line.source);
+          assert.equal(journal.actor, "tester");
+          assert.equal(journal.effectiveDate, line.effectiveDate);
+          const detail = journal.lines[line.lineNo-1];
+          assert.equal(detail.accountId, ar.accountId);
+          assert.equal(detail.submittedCode, "accounts_receivable");
+          assert.equal(detail.currentCode, "1100");
+          assert.equal(detail.amountMinor, line.debitMinor + line.creditMinor);
+          if (journal.source === invoice.source) {
+            invoiceId = journal.entryId;
+            assert.equal(href, "/books/activity/invoices/101");
+            assert.deepEqual(journal.lines.map(l => l.side), ["debit","credit"]);
+          } else {
+            assert.equal(href, "/books/activity/receipts/201");
+            assert.deepEqual(journal.lines.map(l => l.side), ["debit","credit","credit"]);
+          }
+          assert.deepEqual(await journalWithDocument(book, line.entryId, "restricted", documents), {journal, href:null});
+        }
+      });
+      await withBook(pool, { ...scope, bookId: "corrections" }, async book => {
+        assert.equal(await book.entry(invoiceId), null);
+        assert.deepEqual(await book.entriesForSource("missing"), []);
+        const related = await book.entriesForSource(invoice.source);
+        assert.equal(related.length, 2);
+        const [original, reversal] = related;
+        assert.equal(original.reversedByEntryId, reversal.entryId);
+        assert.equal(reversal.reversesEntryId, original.entryId);
+        assert.equal((await book.entry(reversal.entryId)).reversalReason, "Duplicate invoice");
       });
     });
   } finally {
