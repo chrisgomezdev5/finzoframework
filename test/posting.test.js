@@ -24,3 +24,10 @@ test("rejects unbalanced postings and nonpositive amounts", () => {
   assert.throws(() => prepareEntry({ ...invoice, lines }), /balance/);
   assert.throws(() => prepareEntry({ ...invoice, lines: invoiceIssued(0n) }), /positive/);
 });
+
+test("posting rejects fractional minor units before executing SQL", async () => {
+  const db = { query() { assert.fail("Invalid precision reached the database"); } };
+  for (const amount of [0.1, "0.1"]) {
+    await assert.rejects(post(db, { ...invoice, lines: invoiceIssued(amount) }), /positive minor units/);
+  }
+});
