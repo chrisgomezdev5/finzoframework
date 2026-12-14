@@ -1,3 +1,4 @@
+import { assertJournalBalanced, assertJournalLines, assertAccountBalance, assertTrialBalanceTotals } from "@finzo/core/testing";
 import { journalWithDocument } from "../../examples/source-drill-down.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -405,6 +406,40 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
         assert.equal(reversal.reversesEntryId, original.entryId);
         assert.equal((await book.entry(reversal.entryId)).reversalReason, "Duplicate invoice");
       });
+    });
+
+    await t.test("accounting assertions verify invoice and receipt amounts and reject incorrect expectations", async () => {
+      await begin(observer);
+      const book = "assertions";
+      await observer.query("select finzo.initialize_book($1,'USD',2)", [book]);
+      await observer.query("select finzo.set_book_role($1,'tester','poster')", [book]);
+      await observer.query("select finzo.define_fiscal_year($1,'FY26','2026-01-01',array[date '2026-01-31',date '2026-02-28'])", [book]);
+      const accounts = await observer.query("select code,id from finzo.accounts where book_id=$1", [book]);
+      const ids = Object.fromEntries(accounts.rows.map(r => [r.code,r.id]));
+      const invoiceId = await post(observer, { ...invoice, bookId: book });
+      const receiptId = await post(observer, { ...invoice, bookId: book, source:"RCPT-201", key:"receipt",
+        effectiveDate:"2026-02-03", lines:[
+          { account:"cash", side:"debit", amountMinor:60000n },
+          { account:"accounts_receivable", side:"credit", amountMinor:30000n },
+          { account:"accounts_receivable", side:"credit", amountMinor:30000n },
+        ] });
+      await assertJournalBalanced(observer, book, invoiceId);
+      await assertJournalBalanced(observer, book, receiptId);
+      const credit = { accountId:ids.accounts_receivable, side:"credit", amountMinor:30000n };
+      const debit = { accountId:ids.cash, side:"debit", amountMinor:60000n };
+      await assertJournalLines(observer, book, receiptId, [credit, debit, credit]);
+      await assert.rejects(assertJournalLines(observer, book, receiptId, [debit, credit]), /expected 1, actual 2/);
+      await assert.rejects(assertJournalLines(observer, book, receiptId, [{ ...debit, accountId:ids.equity }, credit, credit]),
+        /expected 1, actual 0/);
+      await assertAccountBalance(observer, book, ids.accounts_receivable, "2026-02-28", 40000n);
+      await assertAccountBalance(observer, book, ids.service_revenue, "2026-02-28", -100000n);
+      await assert.rejects(assertAccountBalance(observer, book, ids.accounts_receivable, "2026-01-31", 40000n),
+        /2026-01-31.*expected 40000, actual 100000/);
+      const totals = { debitMinor:60000n, creditMinor:60000n, endingDebitMinor:100000n, endingCreditMinor:100000n };
+      await assertTrialBalanceTotals(observer, book, { fiscalYear:"FY26", period:2 }, totals);
+      await assert.rejects(assertTrialBalanceTotals(observer, book, { from:"2026-02-01", through:"2026-02-28" },
+        { ...totals, endingCreditMinor:60000n }), /endingCreditMinor: expected 60000, actual 100000/);
+      await observer.query("rollback");
     });
   } finally {
     writer?.release(true);

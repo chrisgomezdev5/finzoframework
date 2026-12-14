@@ -135,3 +135,23 @@ Accounts with an opening balance or any period movement appear by default, inclu
 From a trial balance row, pass its accountId to book.accountActivity. Pass any resulting line’s entryId to `await book.entry(entryId)` to load the full posting. Journal lines retain their original order, submitted account codes, stable account IDs, current codes, and exact bigint amounts. Follow reversesEntryId or reversedByEntryId to inspect a correction. An unavailable entry returns null.
 
 Use `await book.entriesForSource("INV-101")` to list all journal headers for that exact reference in this book, ordered by effective date and entry ID. Existing source strings work directly. The [host resolver example](examples/source-drill-down.js) uses the authenticated session, book ID and source to look up a readable invoice or receipt and provide its route. The host must enforce access again when serving the document. A missing, restricted or archived document leaves the journal evidence available with a null document link.
+
+## Accounting assertions for host tests
+
+Import the asynchronous helpers from `@finzo/core/testing`. Pass a checked-out database client with transaction identity set, the book ID, and expected values in bigint minor units. A mismatch rejects the promise, so await each assertion in your test.
+
+```ts
+import { assertJournalBalanced, assertJournalLines, assertAccountBalance, assertTrialBalanceTotals } from "@finzo/core/testing";
+
+await assertJournalBalanced(client, bookId, invoiceId);
+await assertJournalLines(client, bookId, invoiceId, [
+  { accountId: receivableId, side: "debit", amountMinor: 100000n },
+  { accountId: revenueId, side: "credit", amountMinor: 100000n },
+]);
+await assertAccountBalance(client, bookId, receivableId, "2026-02-28", 40000n);
+await assertTrialBalanceTotals(client, bookId, { from: "2026-02-01", through: "2026-02-28" }, {
+  debitMinor: 60000n, creditMinor: 60000n, endingDebitMinor: 100000n, endingCreditMinor: 100000n,
+});
+```
+
+Line expectations use permanent account IDs. Order is ignored and every occurrence must match. Account balances are signed (debit positive). Trial balance totals can also be checked with a fiscal year and period number.
