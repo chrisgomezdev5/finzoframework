@@ -123,3 +123,9 @@ const page = await book.accountActivity(receivableId, {
 ```
 
 Alternatively pass `{ fiscalYear: "FY26", period: 2 }` to resolve the book’s configured period boundaries. Dates are inclusive. Opening and ending balances are debit minus credit, in bigint minor units. The report returns interval debits and credits, each journal line’s entry ID, source, line number and running balance, plus a nextCursor. Pass that cursor with the same account and interval for the next page. Totals always cover the full interval, including when the page has no lines. Each call uses one SQL snapshot. For a multi-page export during concurrent posting, use the standalone accountActivity function on the same checked-out client inside a repeatable-read transaction with transaction identity set.
+
+## Period trial balance
+
+Inside `withBook`, call `book.trialBalanceForPeriod({ fiscalYear: "FY26", period: 2 })` or pass an inclusive `{ from, through }` date range. Each row includes the posting account UUID and current code, signed opening balance, debit and credit movements, and separate ending debit and credit columns. A negative opening balance is a credit. Values are bigint minor units in the returned book currency and scale. Use each row’s accountId with accountActivity to inspect its lines for the same interval.
+
+Accounts with an opening balance or any period movement appear by default, including accounts that ended at zero. Pass includeZero: true to include inactive posting accounts. Summary accounts are excluded to prevent double counting. The totals cover the entire book; the existing trialBalance(asOf) method continues to return its original signed balances.

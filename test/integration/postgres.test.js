@@ -316,6 +316,47 @@ test("Finzo posting through two PostgreSQL sessions", async t => {
         await assert.rejects(book.accountActivity(id,{ from:"2026-01-01", through:"2026-02-28" }), /unavailable/);
       });
     });
+
+    await t.test("period trial balance reconciles every account and separates movement from ending balances", async () => {
+      await withBook(pool, { ...scope, bookId: "activity" }, async book => {
+        const period = { fiscalYear: "custom", period: 2 };
+        const report = await book.trialBalanceForPeriod(period);
+        assert.deepEqual([report.from, report.through, report.currency, report.minorScale],
+          ["2026-01-31","2026-02-27","USD",2]);
+        assert.deepEqual(report.rows.map(r => [r.code,r.openingMinor,r.debitMinor,r.creditMinor,r.endingDebitMinor,r.endingCreditMinor]), [
+          ["1100",100000n,0n,60000n,40000n,0n], ["cash",0n,60000n,0n,60000n,0n],
+          ["service_revenue",-100000n,0n,0n,0n,100000n],
+        ]);
+        assert.deepEqual(report.totals, { openingMinor: 0n, debitMinor: 60000n, creditMinor: 60000n,
+          endingDebitMinor: 100000n, endingCreditMinor: 100000n });
+        for (const row of report.rows) {
+          const activity = await book.accountActivity(row.accountId, period);
+          assert.deepEqual([row.openingMinor,row.debitMinor,row.creditMinor,row.endingDebitMinor-row.endingCreditMinor],
+            [activity.openingMinor,activity.debitMinor,activity.creditMinor,activity.endingMinor]);
+        }
+        const before = { from: "2025-12-01", through: "2025-12-31" };
+        assert.deepEqual((await book.trialBalanceForPeriod(before)).rows, []);
+        const zero = await book.trialBalanceForPeriod({ ...before, includeZero: true });
+        assert.equal(zero.rows.length, 8);
+        assert.ok(zero.rows.every(r => r.openingMinor===0n && r.endingDebitMinor===0n && r.endingCreditMinor===0n));
+        const large = 9007199254740993n;
+        await book.post({ key: "abnormal", source: "payment", effectiveDate: "2026-02-25", lines: [
+          { account: "cash", side: "credit", amountMinor: large }, { account: "operating_expense", side: "debit", amountMinor: large },
+        ] });
+        const abnormal = await book.trialBalanceForPeriod({ from:"2026-02-25", through:"2026-02-25" });
+        assert.equal(abnormal.rows.find(r => r.code==="cash").endingCreditMinor, large-60000n);
+        assert.equal(abnormal.totals.debitMinor, large);
+      });
+      await withBook(pool, { ...scope, bookId: "corrections" }, async book => {
+        const january = await book.trialBalanceForPeriod({ fiscalYear:"FY26", period:1 });
+        const february = await book.trialBalanceForPeriod({ fiscalYear:"FY26", period:2 });
+        assert.equal(january.totals.endingDebitMinor,100000n);
+        assert.equal(february.rows.length,2);
+        assert.equal(february.totals.creditMinor,100000n);
+        assert.equal(february.totals.endingDebitMinor,0n);
+        assert.equal(february.totals.endingCreditMinor,0n);
+      });
+    });
   } finally {
     writer?.release(true);
     observer?.release(true);

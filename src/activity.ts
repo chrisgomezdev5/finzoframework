@@ -1,3 +1,4 @@
+import { periodParameters, validDate, type ReportPeriod } from "./report-period.js";
 import type { Database } from "./index.js";
 
 export interface ActivityCursor {
@@ -6,10 +7,7 @@ export interface ActivityCursor {
   lineNo: number;
 }
 
-export type ActivityOptions = (
-  | { from: string; through: string }
-  | { fiscalYear: string; period: number }
-) & { limit?: number; cursor?: ActivityCursor };
+export type ActivityOptions = ReportPeriod & { limit?: number; cursor?: ActivityCursor };
 
 const reportSql = `
 with bounds as (
@@ -41,24 +39,14 @@ select a.code, a.is_summary, b.lo::text, b.hi::text,
 from finzo.accounts a cross join bounds b cross join totals t left join page p on true
 where a.book_id=$1 and a.id=$2 order by p.effective_date,p.entry_id,p.line_no`;
 
-function validDate(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
-}
-
 export async function accountActivity(db: Database, bookId: string, accountId: string, options: ActivityOptions) {
   const limit = options.limit ?? 100;
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("Expected a page size of 1 to 500");
-  const range = "from" in options ? options : null;
-  const fiscal = "fiscalYear" in options ? options : null;
-  if (range && (!validDate(range.from) || !validDate(range.through) || range.from > range.through))
-    throw new Error("Expected an inclusive YYYY-MM-DD date range");
-  if ((!range && !fiscal) || (range && fiscal) || (fiscal && (!fiscal.fiscalYear || !Number.isInteger(fiscal.period) || fiscal.period < 1)))
-    throw new Error("Specify one date range or fiscal period");
+  const bounds = periodParameters(options);
   const cursor = options.cursor;
   if (cursor && (!validDate(cursor.effectiveDate) || !/^[1-9]\d*$/.test(cursor.entryId) ||
       !Number.isSafeInteger(cursor.lineNo) || cursor.lineNo < 1)) throw new Error("Invalid activity cursor");
-  const { rows } = await db.query(reportSql, [bookId, accountId, range?.from ?? null, range?.through ?? null,
-    fiscal?.fiscalYear ?? null, fiscal?.period ?? null, cursor?.effectiveDate ?? null, cursor?.entryId ?? null,
+  const { rows } = await db.query(reportSql, [bookId, accountId, ...bounds, cursor?.effectiveDate ?? null, cursor?.entryId ?? null,
     cursor?.lineNo ?? null, limit + 1]);
   const header = rows[0];
   if (!header) throw new Error("Account or fiscal period unavailable in this book");

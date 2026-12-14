@@ -1,3 +1,5 @@
+import { trialBalanceForPeriod, type TrialBalanceOptions } from "./trial-balance.js";
+export { trialBalanceForPeriod, type TrialBalanceOptions } from "./trial-balance.js";
 import { accountActivity, type ActivityOptions } from "./activity.js";
 export { accountActivity, type ActivityOptions, type ActivityCursor } from "./activity.js";
 
@@ -93,6 +95,7 @@ export type ScopedBook = {
   reverse(request: ReversalRequest): Promise<string>;
   fiscalPeriodForDate(date: string): ReturnType<typeof fiscalPeriodForDate>;
   post(entry: Omit<Entry, "actor" | "bookId">): Promise<string>;
+  trialBalanceForPeriod(options: TrialBalanceOptions): ReturnType<typeof trialBalanceForPeriod>;
   trialBalance(asOf: string): ReturnType<typeof trialBalance>;
 };
 
@@ -125,6 +128,10 @@ export async function withBook<T>(pool: Pool, scope: BookScope, work: (book: Sco
       post(entry) {
         requireActive();
         return post(client, { ...entry, bookId, actor: principalId });
+      },
+      trialBalanceForPeriod(options) {
+        requireActive();
+        return trialBalanceForPeriod(client, bookId, options);
       },
       trialBalance(asOf) {
         requireActive();
